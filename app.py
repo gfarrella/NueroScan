@@ -1,21 +1,5 @@
 
-import sys
-import subprocess
-import importlib.util
 
-# Automatically install missing packages
-required_packages = {
-    "streamlit": "streamlit",
-    "pandas": "pandas",
-    "plotly": "plotly",
-    "numpy": "numpy"
-}
-
-for module, package in required_packages.items():
-    if importlib.util.find_spec(module) is None:
-        subprocess.check_call([
-            sys.executable, "-m", "pip", "install", package
-        ])
 
 import streamlit as st
 import pandas as pd
