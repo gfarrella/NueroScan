@@ -1,471 +1,828 @@
 
+from pathlib import Path
+import struct
 
-
-import streamlit as st
-import pandas as pd
-import plotly.express as px
 import numpy as np
+import pandas as pd
+import streamlit as st
+import plotly.graph_objects as go
+from PIL import Image
 
+# ============================================================
+# NEUROSCAN - STRIPE YOUNG SCIENTIST 2027
+# ============================================================
 
-
-# -----------------------------
-# PAGE SETTINGS
-# -----------------------------
 st.set_page_config(
     page_title="NeuroScan",
     page_icon="🧠",
     layout="wide"
 )
 
-# -----------------------------
-# COLOURS
-# -----------------------------
-COLOURS = {
-    "Superior Frontal Gyrus": "#36C5F0",
-    "Pars Opercularis": "#FF9F43",
-    "Medial Orbitofrontal Cortex": "#F6D365",
-    "Precentral Gyrus": "#39D98A",
-    "Frontal Pole": "#A78BFA",
-    "Banks of the Superior Temporal Sulcus": "#2DD4BF",
-    "Middle Temporal Gyrus": "#F472B6"
+BASE_DIR = Path(__file__).resolve().parent
+
+# ============================================================
+# RESEARCH DATA
+# Provisional values from project working notes.
+# Verify against original research papers before submission.
+# ============================================================
+
+REGIONS = {
+    "Superior Frontal Gyrus": {
+        "volume": -3.39,
+        "surface_area": None,
+        "colour": "#38BDF8"
+    },
+    "Precentral Gyrus": {
+        "volume": -2.79,
+        "surface_area": None,
+        "colour": "#34D399"
+    },
+    "Pars Opercularis": {
+        "volume": -4.49,
+        "surface_area": -4.64,
+        "colour": "#FB923C"
+    },
+    "Frontal Pole": {
+        "volume": -4.10,
+        "surface_area": -3.91,
+        "colour": "#A78BFA"
+    },
+    "Medial Orbitofrontal Cortex": {
+        "volume": -3.75,
+        "surface_area": -2.99,
+        "colour": "#FACC15"
+    },
+    "Banks of Superior Temporal Sulcus": {
+        "volume": -4.95,
+        "surface_area": None,
+        "colour": "#2DD4BF"
+    },
+    "Middle Temporal Gyrus": {
+        "volume": None,
+        "surface_area": -3.50,
+        "colour": "#F472B6"
+    }
 }
 
-# -----------------------------
-# RESEARCH DATA
-# Check these values against your original papers.
-# -----------------------------
-surface_area = pd.DataFrame({
-    "Region": [
-        "Pars Opercularis",
-        "Medial Orbitofrontal Cortex",
-        "Frontal Pole",
-        "Middle Temporal Gyrus"
-    ],
-    "Difference (%)": [-4.64, -2.99, -3.91, -3.50]
-})
+# ============================================================
+# DESIGN
+# ============================================================
 
-brain_volume = pd.DataFrame({
-    "Region": [
-        "Superior Frontal Gyrus",
-        "Pars Opercularis",
-        "Medial Orbitofrontal Cortex",
-        "Precentral Gyrus",
-        "Frontal Pole",
-        "Banks of the Superior Temporal Sulcus"
-    ],
-    "Difference (%)": [-3.39, -4.49, -3.75, -2.79, -4.10, -4.95]
-})
-
-all_regions = [
-    "Superior Frontal Gyrus",
-    "Pars Opercularis",
-    "Medial Orbitofrontal Cortex",
-    "Precentral Gyrus",
-    "Frontal Pole",
-    "Banks of the Superior Temporal Sulcus",
-    "Middle Temporal Gyrus"
-]
-
-# -----------------------------
-# DARK WEBSITE DESIGN
-# -----------------------------
 st.markdown("""
 <style>
 .stApp {
-    background-color: #080D18;
-    color: #EAF1FF;
+    background: radial-gradient(
+        circle at 15% 0%,
+        #14233e 0%,
+        #091321 45%,
+        #070d18 100%
+    );
+    color: #e8f0ff;
 }
+
 section[data-testid="stSidebar"] {
-    background-color: #101A2D;
-    border-right: 1px solid #263957;
+    background: #0b1525;
 }
+
 h1, h2, h3 {
-    color: #F4F7FF;
+    color: #eef6ff;
 }
-p, label {
-    color: #C6D1E4;
-}
-.hero {
-    padding: 30px;
-    border-radius: 18px;
-    background: linear-gradient(120deg, #10213B, #20234A);
-    border: 1px solid #29456C;
-    margin-bottom: 20px;
-}
-.eyebrow {
-    color: #51D5F5;
-    letter-spacing: 3px;
-    font-size: 12px;
-    font-weight: bold;
-}
-.panel {
-    background: #101A2D;
-    border: 1px solid #263957;
-    padding: 18px;
+
+div[data-testid="stMetric"] {
+    background: #101f33;
+    border: 1px solid #263d5c;
+    padding: 14px;
     border-radius: 14px;
 }
-.note {
-    color: #91A4C3;
-    font-size: 13px;
+
+div[data-testid="stExpander"] {
+    border: 1px solid #263d5c;
+    border-radius: 12px;
 }
+
+.panel {
+    background: #101d30;
+    border: 1px solid #243b59;
+    border-radius: 15px;
+    padding: 18px;
+}
+
 </style>
 """, unsafe_allow_html=True)
 
-# -----------------------------
-# SIDEBAR
-# -----------------------------
-st.sidebar.markdown("# 🧠 NeuroScan")
-st.sidebar.caption("Adolescent brain research visualisation")
-st.sidebar.markdown("---")
+# ============================================================
+# FILE MANAGEMENT
+# ============================================================
+
+def find_asset(filename):
+    locations = [
+        BASE_DIR / filename,
+        BASE_DIR / "assets" / filename,
+        BASE_DIR / "MRI" / filename,
+        BASE_DIR / "NeuroScan_MRI" / filename
+    ]
+
+    for location in locations:
+        if location.exists():
+            return location
+
+    return None
+
+
+# ============================================================
+# STL READER
+# ============================================================
+
+def read_stl(data):
+    """Read binary or ASCII STL brain surface files."""
+
+    if len(data) >= 84:
+
+        triangle_count = struct.unpack(
+            "<I", data[80:84]
+        )[0]
+
+        if 84 + triangle_count * 50 == len(data):
+
+            vertices = []
+            faces = []
+            offset = 84
+
+            for _ in range(triangle_count):
+
+                offset += 12
+                triangle = []
+
+                for _ in range(3):
+
+                    vertex = struct.unpack(
+                        "<fff",
+                        data[offset:offset + 12]
+                    )
+
+                    triangle.append(vertex)
+                    offset += 12
+
+                offset += 2
+
+                start = len(vertices)
+                vertices.extend(triangle)
+
+                faces.append([
+                    start,
+                    start + 1,
+                    start + 2
+                ])
+
+            return (
+                np.asarray(vertices, dtype=float),
+                np.asarray(faces, dtype=int)
+            )
+
+    # ASCII STL fallback
+
+    try:
+
+        lines = data.decode(
+            "utf-8",
+            errors="ignore"
+        ).splitlines()
+
+        vertices = []
+
+        for line in lines:
+
+            parts = line.strip().split()
+
+            if len(parts) == 4 and parts[0].lower() == "vertex":
+
+                vertices.append([
+                    float(parts[1]),
+                    float(parts[2]),
+                    float(parts[3])
+                ])
+
+        if len(vertices) >= 3 and len(vertices) % 3 == 0:
+
+            vertices = np.asarray(vertices, dtype=float)
+
+            faces = np.arange(
+                len(vertices)
+            ).reshape(-1, 3)
+
+            return vertices, faces
+
+    except Exception:
+        pass
+
+    raise ValueError(
+        "Unable to read STL file. Please check the uploaded file."
+    )
+
+
+def add_brain_mesh(fig, data, name, colour):
+
+    vertices, faces = read_stl(data)
+
+    fig.add_trace(go.Mesh3d(
+        x=vertices[:, 0],
+        y=vertices[:, 1],
+        z=vertices[:, 2],
+        i=faces[:, 0],
+        j=faces[:, 1],
+        k=faces[:, 2],
+        color=colour,
+        opacity=0.95,
+        name=name,
+        flatshading=False,
+        hovertemplate=name + "<extra></extra>"
+    ))
+
+
+def create_brain_figure(left_data, right_data):
+
+    fig = go.Figure()
+
+    if left_data is not None:
+
+        add_brain_mesh(
+            fig,
+            left_data,
+            "Left hemisphere",
+            "#69BFFF"
+        )
+
+    if right_data is not None:
+
+        add_brain_mesh(
+            fig,
+            right_data,
+            "Right hemisphere",
+            "#9B8CFF"
+        )
+
+    fig.update_layout(
+        height=600,
+        paper_bgcolor="#0b1525",
+        plot_bgcolor="#0b1525",
+        font=dict(color="#e8f0ff"),
+        margin=dict(l=0, r=0, t=25, b=0),
+        scene=dict(
+            bgcolor="#0b1525",
+            aspectmode="data",
+            xaxis=dict(visible=False),
+            yaxis=dict(visible=False),
+            zaxis=dict(visible=False),
+            camera=dict(
+                eye=dict(x=1.6, y=1.6, z=1.0)
+            )
+        )
+    )
+
+    return fig
+
+
+# ============================================================
+# NAVIGATION
+# ============================================================
+
+st.sidebar.markdown("# 🧠 NEUROSCAN")
+st.sidebar.caption("MRI Research Visualisation")
 
 page = st.sidebar.radio(
     "NAVIGATION",
     [
-        "Home",
-        "Brain Regions",
-        "Research Data",
-        "Simulation",
-        "Methodology"
+        "Overview",
+        "MRI Viewer",
+        "3D Brain Mapping",
+        "Monthly Simulation",
+        "Region Explorer",
+        "Participant Data",
+        "Research & Methodology"
     ]
 )
 
 st.sidebar.markdown("---")
-st.sidebar.caption("Stripe Young Scientist & Technology Exhibition 2027")
-st.sidebar.caption("Research prototype")
+st.sidebar.caption(
+    "Stripe Young Scientist and Technology Exhibition 2027"
+)
 
-# -----------------------------
-# CHART STYLE
-# -----------------------------
-def style_chart(fig, height=400):
-    fig.update_layout(
-        height=height,
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)",
-        font=dict(color="#DCE7FA"),
-        margin=dict(l=15, r=15, t=35, b=15),
-        xaxis=dict(gridcolor="#263957"),
-        yaxis=dict(gridcolor="#263957")
+st.title("NEUROSCAN")
+
+st.caption(
+    "Visualising published MRI research on adolescent "
+    "e-cigarette use and brain structure"
+)
+
+st.warning(
+    "Research prototype only. This is not a diagnostic tool "
+    "and does not predict an individual's brain development."
+)
+
+# ============================================================
+# UPLOAD PROJECT FILES
+# ============================================================
+
+with st.expander("UPLOAD PROJECT FILES"):
+
+    left_upload = st.file_uploader(
+        "Left hemisphere STL",
+        type=["stl", "xml"],
+        key="left_brain"
     )
-    return fig
 
-# -----------------------------
-# HOME PAGE
-# -----------------------------
-if page == "Home":
+    right_upload = st.file_uploader(
+        "Right hemisphere STL",
+        type=["stl", "xml"],
+        key="right_brain"
+    )
 
-    st.markdown("""
-    <div class="hero">
-        <div class="eyebrow">STRIPE YOUNG SCIENTIST 2027</div>
-        <h1 style="font-size:48px; margin-bottom:5px;">NeuroScan</h1>
-        <p style="font-size:18px;">
-        Exploring published MRI research on adolescent e-cigarette use
-        and brain structure through computational visualisation.
-        </p>
-    </div>
-    """, unsafe_allow_html=True)
+    mri_uploads = st.file_uploader(
+        "MRI images - axial and sagittal",
+        type=["png", "jpg", "jpeg"],
+        accept_multiple_files=True,
+        key="mri_images"
+    )
+
+    csv_upload = st.file_uploader(
+        "Participant dataset CSV",
+        type=["csv"],
+        key="participant_csv"
+    )
+
+# ============================================================
+# LOAD BRAIN FILES
+# ============================================================
+
+left_path = find_asset("lh-nih3d.stl.xml")
+right_path = find_asset("rh-nih3d.stl.xml")
+
+if left_upload is not None:
+    left_data = left_upload.getvalue()
+elif left_path is not None:
+    left_data = left_path.read_bytes()
+else:
+    left_data = None
+
+if right_upload is not None:
+    right_data = right_upload.getvalue()
+elif right_path is not None:
+    right_data = right_path.read_bytes()
+else:
+    right_data = None
+
+# ============================================================
+# PARTICIPANT DATA
+# ============================================================
+
+demo_data = pd.DataFrame([
+    {
+        "Participant_ID": "D001",
+        "Age": 12,
+        "Group": "Synthetic demonstration"
+    },
+    {
+        "Participant_ID": "D002",
+        "Age": 14,
+        "Group": "Synthetic demonstration"
+    },
+    {
+        "Participant_ID": "D003",
+        "Age": 16,
+        "Group": "Synthetic demonstration"
+    },
+    {
+        "Participant_ID": "D004",
+        "Age": 17,
+        "Group": "Synthetic demonstration"
+    },
+    {
+        "Participant_ID": "D005",
+        "Age": 18,
+        "Group": "Synthetic demonstration"
+    }
+])
+
+if csv_upload is not None:
+
+    try:
+        participant_data = pd.read_csv(csv_upload)
+
+    except Exception as error:
+
+        st.error(f"CSV error: {error}")
+        participant_data = demo_data
+
+else:
+
+    participant_data = demo_data
+
+# ============================================================
+# OVERVIEW PAGE
+# ============================================================
+
+if page == "Overview":
 
     col1, col2, col3 = st.columns(3)
 
-    col1.metric("Brain regions", "7")
-    col2.metric("Research measures", "2")
-    col3.metric("Visualisation", "Interactive")
+    col1.metric(
+        "Research regions",
+        len(REGIONS)
+    )
 
-    st.markdown("## Project Overview")
+    col2.metric(
+        "MRI images uploaded",
+        len(mri_uploads or [])
+    )
 
-    left, right = st.columns([1.3, 1])
+    col3.metric(
+        "Participant records",
+        len(participant_data)
+    )
 
-    with left:
-        st.write("""
-        NeuroScan explores how findings from published human MRI research
-        can be translated into an interactive computational visualisation.
+    st.header("Project Overview")
 
-        The project examines reported differences in two separate measures:
+    st.write("""
+    NeuroScan is a computational research visualisation
+    prototype exploring how findings from published human
+    MRI research on adolescent e-cigarette use can be
+    presented through brain images, regional measurements
+    and interactive data displays.
 
-        - Cortical surface area
-        - Brain volume
+    The prototype separates cortical surface-area findings
+    from brain-volume findings and uses synthetic
+    demonstration participant records.
+    """)
 
-        Users can explore the selected brain regions, compare research
-        findings and view an illustrative timeline.
+    st.subheader("Research Regions")
+
+    for name, details in REGIONS.items():
+
+        st.markdown(
+            f"<span style='color:{details['colour']}'>●</span> "
+            f"{name}",
+            unsafe_allow_html=True
+        )
+
+# ============================================================
+# MRI VIEWER
+# ============================================================
+
+elif page == "MRI Viewer":
+
+    st.header("MRI Reference Viewer")
+
+    if mri_uploads:
+
+        columns = st.columns(2)
+
+        for index, uploaded_file in enumerate(mri_uploads):
+
+            with columns[index % 2]:
+
+                try:
+
+                    image = Image.open(uploaded_file)
+
+                    st.image(
+                        image,
+                        caption=uploaded_file.name,
+                        use_container_width=True
+                    )
+
+                except Exception:
+
+                    st.error(
+                        f"Unable to display {uploaded_file.name}"
+                    )
+
+    else:
+
+        st.info(
+            "Upload your MRI reference images above."
+        )
+
+        st.markdown("""
+        Example image files:
+
+        - 12F_Axial.PNG
+        - 12F_Sagittal.PNG
+        - 14F_Axial.PNG
+        - 14F_Sagittal.PNG
+        - 16F_Axial.PNG
+        - 16F_Sagittal.PNG
+        - 18F_Axial.PNG
+        - 18F_Sagittal.PNG
         """)
 
-    with right:
-        st.markdown("""
-        <div class="panel">
-        <h3>Research focus</h3>
-        <p>Adolescent brain structure</p>
-        <p>Published MRI findings</p>
-        <p>Regional surface-area differences</p>
-        <p>Regional volume differences</p>
-        </div>
-        """, unsafe_allow_html=True)
-
-    st.info(
-        "NeuroScan is an educational research prototype. "
-        "It does not diagnose, screen or predict outcomes for individuals."
+    st.caption(
+        "Reference image display only. No MRI segmentation "
+        "or diagnosis is performed."
     )
 
-# -----------------------------
-# BRAIN REGIONS PAGE
-# -----------------------------
-elif page == "Brain Regions":
+# ============================================================
+# 3D BRAIN MAPPING
+# ============================================================
 
-    st.title("Brain Region Explorer")
-    st.write(
-        "Explore the seven anatomical regions selected for the NeuroScan project."
-    )
+elif page == "3D Brain Mapping":
 
-    selected_region = st.selectbox(
-        "Select a brain region",
-        all_regions
-    )
+    st.header("3D Brain Model")
 
-    colour = COLOURS[selected_region]
+    if left_data is not None or right_data is not None:
 
-    st.markdown(
-        f"""
-        <div style="
-            background:#101A2D;
-            border:1px solid {colour};
-            border-left:8px solid {colour};
-            padding:22px;
-            border-radius:14px;
-            margin-top:15px;">
-            <h2>{selected_region}</h2>
-            <p>Selected NeuroScan research region</p>
-        </div>
-        """,
-        unsafe_allow_html=True
-    )
+        try:
 
-    st.markdown("### Region colour key")
+            brain_fig = create_brain_figure(
+                left_data,
+                right_data
+            )
 
-    for region in all_regions:
+            st.plotly_chart(
+                brain_fig,
+                use_container_width=True
+            )
+
+        except Exception as error:
+
+            st.error(f"Brain model error: {error}")
+
+    else:
+
+        st.info(
+            "Upload both hemisphere STL files to display "
+            "the 3D brain model."
+        )
+
+    st.subheader("Regional Colour Key")
+
+    for name, details in REGIONS.items():
+
         st.markdown(
-            f"<span style='color:{COLOURS[region]};font-size:18px;'>"
-            f"●</span> **{region}**",
+            f"<span style='color:{details['colour']}'>●</span> "
+            f"{name}",
             unsafe_allow_html=True
         )
 
     st.warning(
-        "The colour key identifies the regions in the project. "
-        "Accurate positioning and colouring on a 3D brain requires "
-        "a compatible labelled anatomical atlas."
+        "The STL files contain surface geometry only, "
+        "not anatomical region labels. The colour key is "
+        "not a validated anatomical overlay. A compatible "
+        "labelled brain atlas and registration are required "
+        "to position the regions accurately."
     )
 
-# -----------------------------
-# RESEARCH DATA PAGE
-# -----------------------------
-elif page == "Research Data":
+# ============================================================
+# SIX-MONTH SIMULATION
+# ============================================================
 
-    st.title("Research Data")
-    st.write(
-        "Explore cortical surface-area and brain-volume findings separately."
+elif page == "Monthly Simulation":
+
+    st.header("Six-Month Research Visualisation")
+
+    measure = st.radio(
+        "Select measurement",
+        [
+            "Brain Volume",
+            "Cortical Surface Area"
+        ],
+        horizontal=True
     )
 
-    tab1, tab2 = st.tabs([
-        "Cortical Surface Area",
-        "Brain Volume"
-    ])
-
-    with tab1:
-
-        st.subheader("Cortical Surface Area")
-
-        fig = px.bar(
-            surface_area,
-            x="Region",
-            y="Difference (%)",
-            color="Region",
-            color_discrete_map=COLOURS,
-            title="Reported surface-area differences"
-        )
-
-        fig.update_traces(
-            hovertemplate="%{x}<br>%{y:.2f}%<extra></extra>"
-        )
-
-        st.plotly_chart(
-            style_chart(fig),
-            use_container_width=True
-        )
-
-        st.dataframe(
-            surface_area,
-            use_container_width=True,
-            hide_index=True
-        )
-
-    with tab2:
-
-        st.subheader("Brain Volume")
-
-        fig = px.bar(
-            brain_volume,
-            x="Region",
-            y="Difference (%)",
-            color="Region",
-            color_discrete_map=COLOURS,
-            title="Reported brain-volume differences"
-        )
-
-        fig.update_traces(
-            hovertemplate="%{x}<br>%{y:.2f}%<extra></extra>"
-        )
-
-        st.plotly_chart(
-            style_chart(fig),
-            use_container_width=True
-        )
-
-        st.dataframe(
-            brain_volume,
-            use_container_width=True,
-            hide_index=True
-        )
-
-    st.warning(
-        "The percentages currently entered are provisional project values. "
-        "Check each value, region and comparison against the original research paper "
-        "before using the website for your competition submission."
+    month = st.slider(
+        "Select illustrative month",
+        min_value=0,
+        max_value=6,
+        value=0
     )
 
-# -----------------------------
-# SIMULATION PAGE
-# -----------------------------
-elif page == "Simulation":
+    if measure == "Brain Volume":
+        value_key = "volume"
+    else:
+        value_key = "surface_area"
 
-    st.title("Illustrative Simulation")
-    st.write(
-        "Explore how a published research percentage can be displayed "
-        "across a visual timeline."
-    )
+    fraction = month / 6
 
-    measure = st.selectbox(
-        "Choose a research measure",
-        ["Brain Volume", "Cortical Surface Area"]
-    )
+    results = []
 
-    data = brain_volume if measure == "Brain Volume" else surface_area
+    for name, details in REGIONS.items():
 
-    region = st.selectbox(
-        "Choose a brain region",
-        data["Region"].tolist()
-    )
+        final_value = details[value_key]
 
-    result = data[data["Region"] == region].iloc[0]
-    published_difference = float(result["Difference (%)"])
+        if final_value is not None:
+
+            illustrative_value = final_value * fraction
+
+            results.append({
+                "Region": name,
+                "Published group difference (%)": final_value,
+                "Illustrative display (%)": illustrative_value,
+                "Colour": details["colour"]
+            })
+
+    results_df = pd.DataFrame(results)
 
     st.metric(
-        "Research-associated difference entered",
-        f"{published_difference:.2f}%"
+        "Selected timeline point",
+        f"Month {month} of 6"
     )
 
-    months = st.slider(
-        "Illustrative display period (months)",
-        min_value=0,
-        max_value=60,
-        value=24,
-        step=6
+    st.info(
+        "This slider proportionally scales the reported "
+        "group-level percentage from zero to its full value. "
+        "It is an illustrative display, not measured monthly "
+        "biological change or an individual prediction."
     )
 
-    month_values = list(range(0, months + 1, 6))
+    if not results_df.empty:
 
-    if month_values[-1] != months:
-        month_values.append(months)
+        chart = go.Figure()
 
-    display_values = [
-        published_difference * (month / 60)
-        for month in month_values
-    ]
+        chart.add_trace(go.Bar(
+            x=results_df["Illustrative display (%)"],
+            y=results_df["Region"],
+            orientation="h",
+            marker_color=results_df["Colour"],
+            hovertemplate=(
+                "%{y}<br>%{x:.2f}%<extra></extra>"
+            )
+        ))
 
-    timeline = pd.DataFrame({
-        "Illustrative month": month_values,
-        "Display value (%)": display_values
-    })
+        chart.update_layout(
+            height=450,
+            paper_bgcolor="#0b1525",
+            plot_bgcolor="#0b1525",
+            font=dict(color="#e8f0ff"),
+            xaxis_title="Illustrative scaled display (%)",
+            yaxis_title="",
+            margin=dict(l=10, r=10, t=25, b=20)
+        )
 
-    fig = px.line(
-        timeline,
-        x="Illustrative month",
-        y="Display value (%)",
-        markers=True,
-        title="Illustrative display of the selected research value"
+        st.plotly_chart(
+            chart,
+            use_container_width=True
+        )
+
+        st.dataframe(
+            results_df.drop(columns=["Colour"]).round(2),
+            use_container_width=True,
+            hide_index=True
+        )
+
+    st.subheader("Calculation")
+
+    st.latex(
+        r"\text{Illustrative value}="
+        r"\text{Reported percentage}\times"
+        r"\frac{\text{Selected month}}{6}"
     )
 
-    fig.update_traces(
-        line=dict(color="#36C5F0", width=4),
-        marker=dict(size=9)
+# ============================================================
+# REGION EXPLORER
+# ============================================================
+
+elif page == "Region Explorer":
+
+    st.header("Brain Region Explorer")
+
+    selected_region = st.selectbox(
+        "Choose a brain region",
+        list(REGIONS.keys())
     )
 
-    st.plotly_chart(
-        style_chart(fig),
-        use_container_width=True
+    details = REGIONS[selected_region]
+
+    st.markdown(
+        f"<h2 style='color:{details['colour']}'>"
+        f"{selected_region}</h2>",
+        unsafe_allow_html=True
     )
 
-    st.warning(
-        "This timeline uses a simple mathematical interpolation for display. "
-        "It does not represent measured month-by-month brain changes, "
-        "biological development or an individual prediction."
+    col1, col2 = st.columns(2)
+
+    volume = details["volume"]
+    surface_area = details["surface_area"]
+
+    col1.metric(
+        "Volume difference",
+        "Not supplied"
+        if volume is None
+        else f"{volume:.2f}%"
     )
 
-# -----------------------------
-# METHODOLOGY PAGE
-# -----------------------------
-elif page == "Methodology":
+    col2.metric(
+        "Surface-area difference",
+        "Not supplied"
+        if surface_area is None
+        else f"{surface_area:.2f}%"
+    )
 
-    st.title("Methodology")
+    st.subheader("All Regional Values")
 
-    st.subheader("Project Aim")
+    table_rows = []
+
+    for name, data in REGIONS.items():
+
+        table_rows.append({
+            "Brain Region": name,
+            "Volume (%)": data["volume"],
+            "Surface Area (%)": data["surface_area"]
+        })
+
+    st.dataframe(
+        pd.DataFrame(table_rows),
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.caption(
+        "Verify all provisional research values against "
+        "the original published studies."
+    )
+
+# ============================================================
+# PARTICIPANT DATA
+# ============================================================
+
+elif page == "Participant Data":
+
+    st.header("Participant Dataset")
+
+    st.caption(
+        "Synthetic demonstration records only. Do not upload "
+        "identifiable patient records or real personal health data."
+    )
+
+    st.dataframe(
+        participant_data,
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.download_button(
+        "Download synthetic demonstration CSV",
+        demo_data.to_csv(index=False).encode("utf-8"),
+        file_name="neuroscan_synthetic_demo.csv",
+        mime="text/csv"
+    )
+
+    st.info(
+        "This prototype displays synthetic or de-identified "
+        "data. It does not calculate an individual's health risk."
+    )
+
+# ============================================================
+# RESEARCH AND METHODOLOGY
+# ============================================================
+
+elif page == "Research & Methodology":
+
+    st.header("Research & Methodology")
+
+    st.subheader("Research approach")
 
     st.write("""
-    NeuroScan aims to translate findings from published human MRI research
-    into an accessible computational visualisation of selected brain regions.
+    NeuroScan aims to translate findings from published
+    human MRI research into a computational visualisation.
+
+    The project displays regional brain-volume findings
+    separately from cortical surface-area findings.
     """)
 
-    st.subheader("Research Measures")
-
-    st.markdown("""
-    **Cortical surface area**
-
-    The amount of surface area across the cerebral cortex.
-
-    **Brain volume**
-
-    The volume measurement reported for a brain region.
-    """)
-
-    st.subheader("Data and Visualisation")
-
-    st.markdown("""
-    - Research values are entered from published studies.
-    - Surface-area and volume findings are stored separately.
-    - The region explorer uses a consistent colour key.
-    - The timeline is an illustrative display, not a biological prediction.
-    - Any example participant data should be synthetic demonstration data.
-    """)
-
-    st.subheader("Limitations")
-
-    st.markdown("""
-    - Group-level research findings do not describe every individual.
-    - A reported association does not establish causation.
-    - Study results depend on the sample and methods used.
-    - A 3D surface mesh alone does not identify anatomical regions.
-    - Accurate regional overlays require a compatible labelled atlas.
-    """)
-
-    st.subheader("Research Verification")
+    st.subheader("Monthly visualisation")
 
     st.write("""
-    Before the competition submission, verify each percentage against
-    the original paper and record its citation, sample size, age range,
-    comparison groups and statistical significance.
+    The monthly slider scales the reported group-level
+    percentage for visual exploration. It does not establish
+    a month-by-month biological trajectory.
     """)
 
-# -----------------------------
-# FOOTER
-# -----------------------------
-st.markdown("---")
-st.caption(
-    "NeuroScan | Student research prototype | "
-    "Not a medical device or diagnostic tool"
-)
+    st.subheader("MRI images and 3D model")
+
+    st.write("""
+    MRI images are displayed as reference images.
+
+    STL files provide brain surface geometry. Anatomical
+    overlays require a compatible labelled atlas or
+    parcellation registered to the same brain surface.
+    """)
+
+    st.subheader("Participant data")
+
+    st.write("""
+    Synthetic demonstration records are used in this
+    prototype. Identifiable patient information should
+    not be uploaded.
+    """)
+
+    st.subheader("Validation")
+
+    st.write("""
+    Every regional percentage, sample description,
+    age range and interpretation must be checked
+    against the original published research papers
+    before competition submission.
+    """)
+
+# ============================================================
+# END OF NEUROSCAN
+# ============================================================
